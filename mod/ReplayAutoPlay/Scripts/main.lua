@@ -212,7 +212,16 @@ local function reorderTab(tab)
             names[i], names[m] = names[m], names[i]
         end
     end
-    pcall(function() tab.BP_HeaderSortText:SetText(FText("Oldest")) end)
+    pcall(function()
+        tab.BP_HeaderSortText:SetText(FText("Oldest"))
+        -- The game anchors this text to the header's right edge, about 989 units left
+        -- of it, so on narrower windows the start of the word falls off the left side.
+        -- Pin it to the left edge with a small margin instead.
+        local slot = tab.BP_HeaderSortText.Slot
+        local top = slot:GetOffsets().Top
+        slot:SetAnchors({ Minimum = { X = 0, Y = 0.5 }, Maximum = { X = 0, Y = 0.5 } })
+        slot:SetPosition({ X = 28, Y = top })
+    end)
     for _, w in ipairs(rows) do fix.lastSet[w:GetAddress()] = stageOf(w) end
     stageFix = fix
 

@@ -131,6 +131,11 @@ workshop one has 0 rows)
 
 ## How each feature is implemented
 
+**Sort label.** `BP_HeaderSortText` is set to "Oldest". It sits in the
+`RightHeader` CanvasPanel, anchored to the right edge with offset Left
+≈ -989, so in narrower windows (1080p, windowed) the start of the word was
+cut off ("LDEST"). The mod re-anchors it to (0, 0.5) and sets X = 28.
+
 **Reorder (oldest first).** Moving row widgets breaks Up/Down: the game
 navigates by its internal newest-first array through native
 `OnCustomNavigate`. Explicit nav rules only half-work, and overriding the
