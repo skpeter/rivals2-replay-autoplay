@@ -412,6 +412,18 @@ end
 -- a ReplayMenuItem made on the spot: the row's native press handler loads the
 -- replay named in ReplayFilename. The real list rows only survive the first
 -- replay-to-replay hop, so a fresh one is made each time.
+-- Player 0's controller in the world that is on screen. FindFirstOf can hand
+-- back the previous world's controller while a level is being swapped.
+local function liveController()
+    local vp = FindFirstOf("GameViewportClient")
+    local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
+    if not valid(vp) or not valid(gs) then return nil end
+    local world = vp.World
+    if not valid(world) then return nil end
+    local pc = gs:GetPlayerController(world, 0)
+    if valid(pc) then return pc end
+end
+
 local function launchReplay(gi, rs, name)
     local cls = StaticFindObject("/Script/Rivals2.ReplayMenuItem")
     local it = valid(cls) and StaticConstructObject(cls, gi)
@@ -456,7 +468,7 @@ local PLATE_CLUTTER = { "BP_PlayerRankDisplay", "BP_WinStreakDisplay", "BP_Title
 local function makeWidget(path, z)
     local cls = StaticFindObject(path)
     if not valid(cls) then cls = LoadAsset(path) end
-    local pc = FindFirstOf("RivalsPlayerController")
+    local pc = liveController()
     local lib = StaticFindObject("/Script/UMG.Default__WidgetBlueprintLibrary")
     if not valid(cls) or not valid(pc) or not valid(lib) then return nil end
     local w = lib:Create(pc, cls, pc)
@@ -480,19 +492,28 @@ end
 -- widget defaults to Aetherian Forest, so set the replay's stage. <Stage> is
 -- the stage skin's class stem (StageSkin_Julesvale_C), its level name, or for
 -- alternate skins (LowPolyFireCap) the original stage name without spaces.
-local stageArtCache = {}
+-- Caches the asset PATH, never the texture: nothing roots a texture held only
+-- by Lua, so the engine can free it, and the next intro on that stage then
+-- handed Slate a dangling pointer (crashed the game a frame later).
+local stageArtPath = {}
+local function loadArt(path)
+    local t = StaticFindObject(path)
+    if not valid(t) then local ok, l = pcall(LoadAsset, path); t = ok and l or nil end
+    if valid(t) then return t end
+end
 local function stageArt(stage)
     if not valid(stage) then return nil end
     local stem = stage:GetClass():GetFName():ToString():match("^StageSkin_(.-)_C$") or ""
-    if stageArtCache[stem] ~= nil then return stageArtCache[stem] or nil end
+    if stageArtPath[stem] ~= nil then return stageArtPath[stem] and loadArt(stageArtPath[stem]) or nil end
     local cands = { stem, stage.LevelName:ToString(), (stage.OriginalStageName:ToString():gsub("%s", "")) }
     for _, c in ipairs(cands) do
         if c ~= "" and c ~= "None" then
-            local ok, t = pcall(LoadAsset, "/Game/UI/Assets/StageImages/t_ui_" .. c .. ".t_ui_" .. c)
-            if ok and valid(t) then stageArtCache[stem] = t; return t end
+            local path = "/Game/UI/Assets/StageImages/t_ui_" .. c .. ".t_ui_" .. c
+            local t = loadArt(path)
+            if t then stageArtPath[stem] = path; return t end
         end
     end
-    stageArtCache[stem] = false
+    stageArtPath[stem] = false
 end
 
 local function setStageArt(w, stage)
@@ -556,7 +577,7 @@ local function fillIntro(w, ps, stage, profiles)
             local color = CPU_COLOR
             if not (prof and prof.cpu) then
                 local lib = StaticFindObject("/Script/Rivals2.Default__RivalsGameBlueprintFunctionLibrary")
-                color = lib:GetPlayerColor(FindFirstOf("RivalsPlayerController"), ps[i].slot, 1.0, false)
+                color = lib:GetPlayerColor(liveController(), ps[i].slot, 1.0, false)
             end
             plate.BP_IconBG:SetColorAndOpacity(color)
         end)
@@ -577,13 +598,13 @@ local function showIntro(rs, name)
     local ok, e = pcall(fillIntro, w, ps, stage, profiles)
     if not ok then removeWidget(w); error(e) end
     w:PlayAnimation(w.Anim_Intro_2p, 0, 1, 0, 1.0, false)
-    intro = { w = w, phase = "in", t = now(), hidTl = {} }
+    intro = { w = w, phase = "in", t = now() } -- tlVis: timeline visibility before the intro hid it
     log("showing the match intro (replay frame " .. rs:GetCurrentReplayFrame() .. ")")
     return true
 end
 
--- Runs every INPUT_MS so the VS screen covers the replay as soon as it has
--- loaded (the 250 ms tick let a few frames of the match show first).
+-- Runs on the 250 ms tick. Checking every frame didn't show the intro any
+-- earlier: the game plays the first few frames during the load.
 local introFor = nil  -- replay the intro was shown for (reset when leaving replays)
 local introErrLogged = false
 local function pollIntro()
@@ -593,7 +614,7 @@ local function pollIntro()
         if intro.phase == "in" then
             for _, tl in ipairs(FindAllOf("ReplayTimelineBase") or {}) do
                 if valid(tl) and tl:IsInViewport() and tl:GetVisibility() ~= 2 then
-                    intro.hidTl[#intro.hidTl + 1] = { tl = tl, vis = tl:GetVisibility() }; tl:SetVisibility(2)
+                    intro.tlVis = intro.tlVis or tl:GetVisibility(); tl:SetVisibility(2)
                 end
             end
         end
@@ -627,8 +648,12 @@ local function updateIntro(rs)
         intro.phase, intro.t = "out", now()
     elseif intro.phase == "out" and now() - intro.t >= 0.5 then
         removeWidget(intro.w)
-        if not wantHiddenControls() then -- give back the timeline the intro hid (autoplay keeps it hidden)
-            for _, h in ipairs(intro.hidTl) do if valid(h.tl) then pcall(function() h.tl:SetVisibility(h.vis) end) end end
+        -- give back the timeline the intro hid (autoplay keeps it hidden). Look it up
+        -- again: engine objects held in Lua across ticks can be freed underneath us.
+        if intro.tlVis and not wantHiddenControls() then
+            for _, tl in ipairs(FindAllOf("ReplayTimelineBase") or {}) do
+                if valid(tl) and tl:IsInViewport() and tl:GetVisibility() == 2 then pcall(function() tl:SetVisibility(intro.tlVis) end) end
+            end
         end
         intro = nil
         rs:SeekReplay(rs:GetReplayStartTime()) -- watch the match from its first frame
@@ -759,6 +784,7 @@ _G.ReplayAutoPlay = { CONFIG = CONFIG, state = function() return state, nextName
 -- thread crashed inside UE4SS's Lua runtime once.
 local lastTick = 0
 local function onTick()
+    if CONFIG.MatchIntro then pcall(pollIntro) end
     local ok, e = pcall(tick)
     if not ok then log("tick error: " .. tostring(e)); state = "idle" end
     if CONFIG.DevREPL then pcall(runCmd) end
@@ -769,8 +795,6 @@ LoopInGameThreadAfterFrames(1, function()
     local t = now()
     if t - lastTick >= TICK_MS / 1000 then lastTick = t; onTick() end
     if menuOpen and t - lastInput >= INPUT_MS / 1000 then lastInput = t; pcall(pollToggle) end
-    -- every frame (menuOpen lags a tick behind), so the VS screen covers the match as early as possible
-    if CONFIG.MatchIntro then pcall(pollIntro) end
 end)
 
 pcall(function()

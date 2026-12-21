@@ -39,6 +39,7 @@ out.txt.tmp
 
 # Screenshots (tools/shot.png), logs, crash dumps from testing
 *.png
+*.mp4
 *.log
 *.dmp
 

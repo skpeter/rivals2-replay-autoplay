@@ -281,13 +281,27 @@ run in a replay:
   `RivalsGameBlueprintFunctionLibrary:GetPlayerColor(pc, slot, 1, false)`,
   or grey for CPUs, like the real screen. Rank, streak, title, level and set
   count are collapsed.
-- Timing: `pollIntro` runs every frame. The first frame it sees the new
-  replay is already replay frame 3-5 (the game runs those during the load),
-  so the VS screen goes up on the first possible tick. Don't gate it on the
-  replay-list flag (`menuOpen`), which lags 250 ms. While the intro is up,
-  it hides the replay timeline (it draws above the VS screen) and restores
-  its old visibility afterwards unless autoplay is hiding it. A failed widget
-  create (seen once during a load) is retried the next frame.
+- Timing: `pollIntro` runs on the 250 ms tick, once the replay frame is >= 0
+  (it's negative while the stage loads). Checking every frame didn't help:
+  the first frame Lua sees the new replay is already replay frame 1-6,
+  because the game plays those during the load. Screen recordings showed no
+  match frames before the VS screen from the list, only the timeline bar for
+  a frame. A black cover was considered
+  but not built: it would have to go up during the level swap, which removes
+  all viewport widgets. While the intro is up it hides the replay timeline
+  (it draws above the VS screen) and restores the old visibility afterwards,
+  unless autoplay keeps it hidden. A failed widget create is retried on the
+  next poll. The owning controller comes from the viewport's world
+  (`liveController`), not `FindFirstOf`, which can return the old world's.
+- **Never keep UObjects in Lua across ticks** (caches, saved widget lists).
+  Lua references don't keep them alive. The stage art cache used to hold the
+  texture object; once the engine freed it, the next intro on the same stage
+  passed a dangling pointer to `SetBrushFromTexture`, and the game crashed in
+  its own code (no UE4SS on the stack) about 100 ms after the intro appeared.
+  It was intermittent, roughly 1 in 4 repeats of the same stage. Cache paths
+  or names and look the object up again. Repeating the user's Game0 -> Game1
+  autoplay switch from the list reproduced it within 2 to 4 cycles; 16
+  cycles ran clean after the fix.
 - Stage name: `StageSkin.LocalizableName`. Stage art: `AllPlayer_StageBG`
   defaults to Aetherian Forest. Set it from
   `/Game/UI/Assets/StageImages/t_ui_<X>`, where X is the `StageSkin_<X>_C`
