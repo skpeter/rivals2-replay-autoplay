@@ -1,0 +1,10 @@
+local u = FindFirstOf("RivalsUIManagerSubsystem")
+print("menuState", u:GetCurrentMenuState(), "hud", (function() local h = u:GetHUDIfActive() return h and h:IsValid() and h:GetFName():ToString() or "nil" end)())
+local p = u:GetCurrentPopup(); print("popup", p and p:IsValid() and p:GetFName():ToString() or "nil")
+u:GetClass():ForEachProperty(function(pr)
+  local n = pr:GetFName():ToString(); local v = u[n]; local s = tostring(v)
+  pcall(function() if v:IsValid() then s = v:GetFName():ToString() end end)
+  pcall(function() s = "#"..#v end)
+  print("prop", n, pr:GetClass():GetFName():ToString(), s)
+end)
+for _,f in ipairs({"OpenReplayTimeline","OpenMainMenuScreen"}) do local fn = StaticFindObject("/Script/Rivals2.RivalsUIManagerHelpers:"..f); local s = f fn:ForEachProperty(function(pr) s = s.." | "..pr:GetFName():ToString()..":"..pr:GetClass():GetFName():ToString() end) print(s) end

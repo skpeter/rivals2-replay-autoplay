@@ -1,12 +1,43 @@
-# Dev helpers and test/probe snippets (REPL, deploy, restart, key/screenshot scripts)
-tools/
+# Release build output (tools/package.py, CI)
+dist/
+ue4ss-dl/
+
+# One-off probe snippets from investigating the game. The reusable ones
+# (inspectors, menu drivers, ones AGENTS.md refers to) are kept below.
+tools/snippets/*
+!tools/snippets/add_cpus.lua
+!tools/snippets/bp_fns.lua
+!tools/snippets/classinfo.lua
+!tools/snippets/cls_tree.lua
+!tools/snippets/count_tl.lua
+!tools/snippets/fn_filter.lua
+!tools/snippets/fn_scan_live.lua
+!tools/snippets/gi_props.lua
+!tools/snippets/hdr.lua
+!tools/snippets/list_button_prompts.lua
+!tools/snippets/obj_fns.lua
+!tools/snippets/open_replays.lua
+!tools/snippets/pick_stage.lua
+!tools/snippets/props_like.lua
+!tools/snippets/quit_to_list.lua
+!tools/snippets/restore_hud_only.lua
+!tools/snippets/screen_tracer.lua
+!tools/snippets/seek_near_end.lua
+!tools/snippets/sig.lua
+!tools/snippets/stocks_end.lua
+!tools/snippets/struct_fields.lua
+!tools/snippets/timeline_vis.lua
+!tools/snippets/uimstate.lua
+!tools/snippets/uistate.lua
+!tools/snippets/viewport_widgets.lua
 
 # Dev REPL round-trip files (only exist when deployed with DevREPL = true)
 cmd.lua
+cmd.tmp
 out.txt
 out.txt.tmp
 
-# Screenshots, logs, crash dumps from testing
+# Screenshots (tools/shot.png), logs, crash dumps from testing
 *.png
 *.log
 *.dmp
@@ -18,6 +49,7 @@ out.txt.tmp
 *.tmp
 *.bak
 scratch/
+__pycache__/
 
 # Claude Code local settings
 .claude/settings.local.json

@@ -48,9 +48,42 @@ the one that has `Rivals2-Win64-Shipping.exe` in it.
 Usually that's:
 `C:\Program Files (x86)\Steam\steamapps\common\Rivals 2\Rivals2\Binaries\Win64`
 
-### 2. Get UE4SS
+### 2. Download and extract the release
 
-Download **UE4SS_v4.0.0.zip** from the official releases page:
+Go to the latest release:
+https://github.com/skpeter/rivals2-replay-autoplay/releases/latest
+
+Download **`ReplayAutoPlay-<version>.zip`** (the one *without* `mod-only` in
+the name). It already contains everything: UE4SS v4.0.0, settings that keep
+the game from crashing, and the mod, in the right folders.
+
+Extract the zip **into the `Win64` folder** from step 1 (right-click the zip >
+**Extract All...**, then choose the `Win64` folder). If Windows asks about
+replacing files, say yes.
+
+You should end up with `Win64\dwmapi.dll` next to
+`Rivals2-Win64-Shipping.exe`, and
+`Win64\ue4ss\Mods\ReplayAutoPlay\Scripts\main.lua`.
+
+That's the whole install: skip to [step 3](#3-try-it).
+
+**Already have UE4SS v4.0.0?** Download `ReplayAutoPlay-<version>-mod-only.zip`
+instead and extract it into `Win64` the same way. It adds the mod and replaces
+UE4SS's settings with the ones from this project.
+
+**Updating:** extract the new zip the same way and replace the files. If you
+changed any settings in `main.lua`, set them again afterwards.
+
+### 3. Try it
+
+Start the game, go to **Extras > Replays**. The list should say `OLDEST` at
+the top and show `AUTOPLAY: ON`. Pick the oldest replay and leave it running.
+
+### Installing by hand (without the release zip)
+
+If you'd rather set it up from the files in this project yourself:
+
+**a. Get UE4SS.** Download **UE4SS_v4.0.0.zip** from the official releases page:
 https://github.com/UE4SS-RE/RE-UE4SS/releases
 
 Get the file called `UE4SS_v4.0.0.zip`, **not** the one with `zDEV` in the name.
@@ -58,10 +91,9 @@ Get the file called `UE4SS_v4.0.0.zip`, **not** the one with `zDEV` in the name.
 Open the zip and copy everything inside it (a `dwmapi.dll` file and a `ue4ss`
 folder) into the `Win64` folder from step 1.
 
-### 3. Use the settings from this project
-
-UE4SS's default settings make Rivals 2 crash when it goes from the intro to
-the main menu. This project includes settings that work. Copy these two files
+**b. Use the settings from this project.** UE4SS's default settings make
+Rivals 2 crash when it goes from the intro to the main menu. This project
+includes settings that work. Copy these two files
 over the ones UE4SS came with, and say yes when Windows asks to replace them:
 
 | From this project | Copy to |
@@ -69,17 +101,10 @@ over the ones UE4SS came with, and say yes when Windows asks to replace them:
 | `ue4ss-config\UE4SS-settings.ini` | `Win64\ue4ss\UE4SS-settings.ini` |
 | `ue4ss-config\mods.txt` | `Win64\ue4ss\Mods\mods.txt` |
 
-### 4. Add the mod
-
-Copy the `mod\ReplayAutoPlay` folder into `Win64\ue4ss\Mods\`.
+**c. Add the mod.** Copy the `mod\ReplayAutoPlay` folder into `Win64\ue4ss\Mods\`.
 
 You should end up with
-`Win64\ue4ss\Mods\ReplayAutoPlay\Scripts\main.lua`.
-
-### 5. Try it
-
-Start the game, go to **Extras > Replays**. The list should say `OLDEST` at
-the top and show `AUTOPLAY: ON`. Pick the oldest replay and leave it running.
+`Win64\ue4ss\Mods\ReplayAutoPlay\Scripts\main.lua`. Then [try it](#3-try-it).
 
 ## Changing settings
 
@@ -119,3 +144,15 @@ the files, but deleting `dwmapi.dll` is what matters.
   replay list, and the mod skips them too.
 - If something seems off, UE4SS writes a log to `Win64\ue4ss\UE4SS.log`.
   Lines from this mod start with `[ReplayAutoPlay]`.
+
+## For developers
+
+- `lua5.4 tests/run.lua` runs the offline tests. They load the mod with
+  stand-ins for UE4SS and the game, and check the replay order, the
+  end-of-replay trigger, the shipped defaults and the UE4SS config files.
+- `python tools/package.py --version <label> --ue4ss UE4SS_v4.0.0.zip` builds
+  the release zips into `dist/`.
+- Every push runs the tests on GitHub Actions
+  (`.github/workflows/release.yml`). A push to `main` that passes them
+  publishes a new release (`r<build number>`) with both zips.
+- `AGENTS.md` has the technical notes and the in-game dev tools in `tools/`.

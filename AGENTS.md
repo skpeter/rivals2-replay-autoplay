@@ -11,7 +11,10 @@ mod/ReplayAutoPlay/Scripts/main.lua   the whole mod (deploy into <Win64>/ue4ss/M
 ue4ss-config/UE4SS-settings.ini       UE4SS settings that don't crash the game
 ue4ss-config/mods.txt                 enables only ReplayAutoPlay
 tools/                                dev helpers (bash + PowerShell, Windows)
-tools/snippets/*.lua                  handy REPL snippets
+tools/snippets/*.lua                  handy REPL snippets (one-off probes are gitignored)
+tools/package.py                      builds the release zips (layout = Win64 folder)
+tests/run.lua                         offline tests: main.lua with fake UE4SS/game objects
+.github/workflows/release.yml         tests on every push; release on push to main
 ```
 
 Game paths:
@@ -33,8 +36,12 @@ Game paths:
 3. `tools/g.sh KEY,KEY...` focuses the game, sends keys, and screenshots to
    `tools/shot.png` (half size). `tools/crop.ps1 x y w h` zooms into `shot.png`.
    `tools/hold.ps1 -vk 0x45 -ms 90` taps a key with an explicit hold time.
-4. Ship with `bash tools/deploy.sh` (DevREPL false). Delete stray `cmd.lua` /
-   `out.txt` in the mod folder.
+4. Run `lua5.4 tests/run.lua` before pushing. The tests reach the mod's
+   locals through upvalues of the game-thread loop (`findNext`, `getGI`, ...)
+   and the exported `_G.ReplayAutoPlay`, so renaming those means updating
+   the tests. `package.py` and the tests refuse a `main.lua` with DevREPL on.
+5. Ship with `bash tools/deploy.sh` (DevREPL false). Delete stray `cmd.lua` /
+   `out.txt` in the mod folder. Pushing to main publishes a release.
 
 Keyboard in menus (synthetic `keybd_event`): Space = accept, X = back,
 Enter = start (opens the profile dropdown in the main menu), arrows = navigate,

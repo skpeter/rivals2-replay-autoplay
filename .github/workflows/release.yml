@@ -1,0 +1,67 @@
+name: Test and release
+
+# Every push runs the tests. A push to main that passes them also publishes a
+# release with ready-to-extract zips (nothing to compile, the mod is a script).
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  UE4SS_VERSION: v4.0.0
+  # Optional: pin the UE4SS download. Fill in the zip's SHA-256 to have the
+  # build fail if the file on GitHub ever changes.
+  UE4SS_SHA256: ""
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Lua 5.4
+        run: sudo apt-get update -q && sudo apt-get install -y -q lua5.4
+      - name: Run tests
+        run: lua5.4 tests/run.lua
+      - name: Check the mod-only zip builds
+        run: python3 tools/package.py --version test --out dist
+
+  release:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download UE4SS ${{ env.UE4SS_VERSION }}
+        run: |
+          gh release download "$UE4SS_VERSION" -R UE4SS-RE/RE-UE4SS -p "UE4SS_${UE4SS_VERSION}.zip" -D ue4ss-dl
+          sha256sum "ue4ss-dl/UE4SS_${UE4SS_VERSION}.zip"
+          if [ -n "$UE4SS_SHA256" ]; then
+            echo "$UE4SS_SHA256  ue4ss-dl/UE4SS_${UE4SS_VERSION}.zip" | sha256sum -c -
+          fi
+      - name: Build zips
+        run: |
+          VERSION="r${{ github.run_number }}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          python3 tools/package.py --version "$VERSION" --ue4ss "ue4ss-dl/UE4SS_${UE4SS_VERSION}.zip" --out dist
+      - name: Publish release
+        run: |
+          {
+            echo "Built from ${GITHUB_SHA::7}: $(git log -1 --format=%s)"
+            echo
+            echo "**ReplayAutoPlay-$VERSION.zip**: everything (UE4SS $UE4SS_VERSION, its settings and the mod)."
+            echo "Extract it into the game's \`Rivals2\\Binaries\\Win64\` folder and replace files when asked."
+            echo
+            echo "**ReplayAutoPlay-$VERSION-mod-only.zip**: the mod and settings only, if you already have UE4SS $UE4SS_VERSION."
+            echo
+            echo "Full instructions: see the README."
+          } > notes.md
+          gh release create "$VERSION" dist/*.zip \
+            --target "$GITHUB_SHA" \
+            --title "ReplayAutoPlay $VERSION" \
+            --notes-file notes.md \
+            --latest
