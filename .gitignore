@@ -1,0 +1,31 @@
+# Dev helpers and test/probe snippets (REPL, deploy, restart, key/screenshot scripts)
+tools/
+
+# Dev REPL round-trip files (only exist when deployed with DevREPL = true)
+cmd.lua
+out.txt
+out.txt.tmp
+
+# Screenshots, logs, crash dumps from testing
+*.png
+*.log
+*.dmp
+
+# Local copies of replays
+*.rpl
+
+# Scratch / temp
+*.tmp
+*.bak
+scratch/
+
+# Claude Code local settings
+.claude/settings.local.json
+
+# OS / editor junk
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
+*.swp
