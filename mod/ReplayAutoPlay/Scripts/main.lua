@@ -20,7 +20,7 @@ local CONFIG = {
     MenuToggleAction     = "ShoulderRight", -- game menu action that toggles auto-play on the replay list (nil = off)
     ShowMenuIndicator    = true,           -- show "AUTOPLAY: ON/OFF" in the replay list header
     HideReplayControls   = true,           -- while autoplay is on, hide the timeline/controls when each replay starts (Hide Timeline button brings them back)
-    MatchIntro           = true,           -- show the VS screen when a 1v1 replay starts, then restart it from the beginning
+    MatchIntro           = true,           -- show the VS screen when a 1v1 replay starts, with the replay paused until it leaves
     IntroSeconds         = 2.5,            -- how long the VS screen stays up
     DevREPL              = false,          -- developer: run Mods/ReplayAutoPlay/cmd.lua when it appears
 }
@@ -52,8 +52,29 @@ local seenAt = nil          -- (returning) when the target row first appeared
 local handledName = nil     -- replay whose ending we already acted on
 local watchName, watchSince = nil, nil -- replay currently being watched, and since when
 
-local function getGI() local gi = FindFirstOf("RivalsGameInstance"); if valid(gi) then return gi end end
-local function getRS() local rs = FindFirstOf("RivalsReplaySubsystem"); if valid(rs) then return rs end end
+-- FindFirstOf / FindAllOf walk every object in the game (2-8 ms each on the menu,
+-- more in a match), so calling them on every tick froze live matches for ~65 ms
+-- four times a second. The game instance and its subsystems exist for as long as
+-- the game runs, so these (and ONLY these) are looked up once and kept.
+local persistent = {}
+local function getPersistent(class)
+    local o = persistent[class]
+    if valid(o) then return o end
+    o = FindFirstOf(class)
+    if valid(o) then persistent[class] = o; return o end
+    persistent[class] = nil
+end
+local function getGI() return getPersistent("RivalsGameInstance") end
+local function getRS() return getPersistent("RivalsReplaySubsystem") end
+local function getUI() return getPersistent("RivalsUIManagerSubsystem") end
+
+-- The replay list only exists on the main menu. Everything that searches for it
+-- checks this first, so nothing is searched for during a live match.
+local MENU_STATE_MAIN = 1   -- 2 = character select, 4 = VS screen, 5 = match/replay HUD, 6 = results
+local function onMainMenu()
+    local ui = getUI()
+    return ui ~= nil and ui:GetCurrentMenuState() == MENU_STATE_MAIN
+end
 
 -- All playable replays, oldest first (filenames start with a timestamp).
 -- Replays recorded by an older game version have an end time of 0; the game
@@ -319,7 +340,8 @@ end
 -- Controller toggle: the game's menu input is native and can't be hooked, so the
 -- button is polled while the replay list is on screen. Shoulder/trigger buttons
 -- are used by other menus (store, stats, leaderboards) but do nothing here.
-local menuOpen = false      -- set by tick(): replay list visible
+local menuOpen = false      -- set by tick(): replay list visible and its toggle button enabled
+local listOpen = false      -- set by tick(): replay list visible
 local controllers = {}      -- RivalsPlayerControllers (refreshed by tick)
 local toggleKeys = {}       -- FKey tables to poll
 local wasDown = false
@@ -382,8 +404,8 @@ local function wantHiddenControls()
 end
 
 local function replayUiFixes()
-    local u = FindFirstOf("RivalsUIManagerSubsystem")
-    if not valid(u) then return end
+    local u = getUI()
+    if not u then return end
     if now() < hudRestoreUntil then
         local hud = u.CurrentScreen
         if valid(hud) and hud:GetClass():GetFName():ToString():find("HUD", 1, true) and not hud:IsInViewport() then
@@ -412,15 +434,15 @@ end
 -- a ReplayMenuItem made on the spot: the row's native press handler loads the
 -- replay named in ReplayFilename. The real list rows only survive the first
 -- replay-to-replay hop, so a fresh one is made each time.
--- Player 0's controller in the world that is on screen. FindFirstOf can hand
--- back the previous world's controller while a level is being swapped.
+-- Player 0's controller in the world that is on screen, asked for through the
+-- game instance. Searching for a controller or a viewport is wrong here: a replay
+-- also has a second, hidden world (UEDPIE_9_<Stage>) with a viewport of its own,
+-- and when the search found that one the intro was silently skipped.
 local function liveController()
-    local vp = FindFirstOf("GameViewportClient")
+    local gi = getGI()
     local gs = StaticFindObject("/Script/Engine.Default__GameplayStatics")
-    if not valid(vp) or not valid(gs) then return nil end
-    local world = vp.World
-    if not valid(world) then return nil end
-    local pc = gs:GetPlayerController(world, 0)
+    if not gi or not valid(gs) then return nil end
+    local pc = gs:GetPlayerController(gi, 0)
     if valid(pc) then return pc end
 end
 
@@ -459,8 +481,9 @@ end
 -- Replays skip the VS screen. The game's own VS setup reads live-match data
 -- that replays don't have (and crashed when forced), so the mod fills the VS
 -- screen widget by hand from the replay header: 2-player layout, portraits
--- through its own SetupPortrait. The replay keeps running underneath, so it's
--- restarted from the beginning when the VS screen leaves.
+-- through its own SetupPortrait. The replay is paused underneath (it used to
+-- keep running, and its sounds were heard over the VS screen) and starts from
+-- its first frame when the VS screen leaves.
 local VS_CLASS      = "/Game/UI/Widgets/WBP_VersusScreen.WBP_VersusScreen_C"
 local CPU_COLOR = { R = 0.42, G = 0.42, B = 0.5, A = 1.0 }
 local PLATE_CLUTTER = { "BP_PlayerRankDisplay", "BP_WinStreakDisplay", "BP_TitleDisplayerSizeBox", "BP_CharacterLevelDisplay", "BP_ScaleBox_SetCount" }
@@ -603,11 +626,35 @@ local function showIntro(rs, name)
     return true
 end
 
--- Runs on the 250 ms tick. Checking every frame didn't show the intro any
--- earlier: the game plays the first few frames during the load.
+-- The replay is held (paused) from the moment it's loaded until the intro is
+-- done. Pausing at its first frame is too late: sounds that start there ring on
+-- under the intro. Only ever pauses in replay mode, and every way out of the
+-- intro has to end in releaseReplay, or the game would stay paused.
+local HOLD_MAX = 15   -- let go if a held replay hasn't reached its first frame after this many seconds
+local INTRO_TRIES = 12
+local held = nil      -- os.clock() when the hold started, nil = not holding
+local function holdReplay(gi)
+    held = held or now()
+    if not gi:IsPaused() and not gi.bIsTransitioningMaps then gi:SetPaused(true) end
+end
+local function releaseReplay(gi)
+    if not held then return end
+    held = nil
+    -- the user opened the pause menu during the intro: closing it resumes the replay
+    if gi:IsReplayMode() and gi:IsPauseMenuVisible() then return end
+    if gi:IsPaused() then gi:SetPaused(false) end
+end
+
+-- Runs on the 250 ms tick, and on every frame while a replay is about to start:
+-- the replay list is open, the mod is starting one, or one is loading (introArmed).
+-- The load can take less than a tick, and the game un-pauses itself when the match
+-- starts and has to be paused again in that same frame. Never every frame in a match.
 local introFor = nil  -- replay the intro was shown for (reset when leaving replays)
+local introArmed = false
+local introRetryAt, introTries = 0, 0
 local introErrLogged = false
 local function pollIntro()
+    introArmed = false
     if not CONFIG.MatchIntro then return end
     if intro then
         -- the replay timeline draws above the VS screen: keep it out of the way while the intro is up
@@ -623,26 +670,48 @@ local function pollIntro()
     local gi, rs = getGI(), getRS()
     if not gi or not rs then return end
     if not gi:IsReplayMode() then introFor = nil; return end
-    if rs:IsLoadingReplay() or rs:GetReplayEndTime() <= 0 then return end
+    if rs:IsLoadingReplay() then introArmed = true; return end
+    if rs:GetReplayEndTime() <= 0 then return end
     local name = stripExt(rs:GetReplayFilename():ToString())
     if name == introFor then return end
     local frame = rs:GetCurrentReplayFrame()
-    if frame < 0 then return end -- negative while the stage is still loading
-    if frame >= 180 then introFor = name; return end -- opened mid-replay
+    if frame < 0 then -- negative while the stage is still loading (it keeps loading while paused)
+        holdReplay(gi)
+        introArmed, introRetryAt, introTries = true, 0, 0
+        if now() - held > HOLD_MAX then introFor, introArmed = name, false; releaseReplay(gi) end
+        return
+    end
+    if frame >= 180 then -- opened mid-replay (or the old replay's frame during a switch)
+        if state ~= "starting" then introFor = name end
+        return
+    end
+    holdReplay(gi)
+    if now() < introRetryAt then return end
     local ok, done = pcall(showIntro, rs, name)
-    if ok and done then introFor = name; return end
+    if ok and done then
+        introFor = name
+        if not intro then releaseReplay(gi) end -- not a 1v1: no intro to wait for
+        return
+    end
     -- a failed widget create can happen while the level is still settling: try again next poll
+    introRetryAt, introTries = now() + TICK_MS / 1000, introTries + 1
+    if introTries >= INTRO_TRIES then
+        introFor = name; releaseReplay(gi)
+        log("could not show the match intro; playing without it")
+    end
     if not ok and not introErrLogged then introErrLogged = true; log("intro error (will retry): " .. tostring(done)) end
 end
 
 -- returns true while the intro is still up
-local function updateIntro(rs)
+local function updateIntro(gi, rs)
     if not intro then return false end
     if not valid(intro.w) or not intro.w:IsInViewport() then
         -- wiped by a stage change while still up: let pollIntro show it again
-        if intro.phase == "in" then introFor = nil end
+        if intro.phase == "in" then introFor = nil; introTries = 0
+        else releaseReplay(gi) end
         intro = nil; return false
     end
+    holdReplay(gi) -- stays paused even if the user opens and closes the pause menu
     if intro.phase == "in" and now() - intro.t >= CONFIG.IntroSeconds then
         intro.w:PlayAnimation(intro.w.Anim_Depart_2p, 0, 1, 0, 1.0, false)
         intro.phase, intro.t = "out", now()
@@ -657,6 +726,7 @@ local function updateIntro(rs)
         end
         intro = nil
         rs:SeekReplay(rs:GetReplayStartTime()) -- watch the match from its first frame
+        releaseReplay(gi)
         return false
     end
     return true
@@ -668,8 +738,9 @@ local function tick()
     local inReplay = gi:IsReplayMode()
 
     -- replay list: reorder + indicator
-    menuOpen = false
-    if not inReplay then
+    menuOpen, listOpen = false, false
+    local inMenu = not inReplay and onMainMenu()
+    if inMenu then
         if CONFIG.ReorderList then
             local ok0, e0 = pcall(fixStageImages); if not ok0 then stageFix = nil; log("stage fix error: " .. tostring(e0)) end
         end
@@ -679,6 +750,7 @@ local function tick()
                     local ok, e = pcall(reorderTab, tab); if not ok then log("reorder error: " .. tostring(e)) end
                 end
                 if tab:IsVisible() then
+                    listOpen = true
                     menuOpen = CONFIG.MenuToggleAction ~= nil
                     local ok, ind = pcall(updateIndicator, tab)
                     if not ok then log("indicator error: " .. tostring(ind)); ind = nil end
@@ -690,7 +762,7 @@ local function tick()
     end
 
     if inReplay then pcall(replayUiFixes)
-    else intro = nil end
+    else intro = nil; releaseReplay(gi) end
 
     if state == "starting" then
         if inReplay and not rs:IsLoadingReplay() and stripExt(rs:GetReplayFilename():ToString()) == nextName then
@@ -705,7 +777,7 @@ local function tick()
         return
     elseif state == "returning" then
         if now() > deadline then log("timed out waiting for replay list"); state = "idle"; return end
-        local it = (not inReplay) and rowFor(nextName)
+        local it = inMenu and rowFor(nextName)
         if it and it:IsVisible() then
             seenAt = seenAt or now()
             if now() - seenAt >= 1.0 then
@@ -727,8 +799,8 @@ local function tick()
         -- new replay: hide its controls once they appear (unless a switch already armed it)
         if now() >= hideTimelineUntil then hideTimelineUntil, hideFound = now() + 15, false end
     end
-    local okI, introUp = pcall(updateIntro, rs)
-    if not okI then log("intro error: " .. tostring(introUp)); removeWidget(intro and intro.w); intro = nil
+    local okI, introUp = pcall(updateIntro, gi, rs)
+    if not okI then log("intro error: " .. tostring(introUp)); removeWidget(intro and intro.w); intro = nil; releaseReplay(gi)
     elseif introUp then return end
 
     -- Work in game frames (60 per second of game time, same numbers as the
@@ -784,16 +856,19 @@ _G.ReplayAutoPlay = { CONFIG = CONFIG, state = function() return state, nextName
 -- thread crashed inside UE4SS's Lua runtime once.
 local lastTick = 0
 local function onTick()
-    if CONFIG.MatchIntro then pcall(pollIntro) end
-    local ok, e = pcall(tick)
-    if not ok then log("tick error: " .. tostring(e)); state = "idle" end
+    if not _G.ReplayAutoPlay.bypass then -- set by tools/perf.sh to measure the game without the mod
+        if CONFIG.MatchIntro then pcall(pollIntro) end
+        local ok, e = pcall(tick)
+        if not ok then log("tick error: " .. tostring(e)); state = "idle" end
+    end
     if CONFIG.DevREPL then pcall(runCmd) end
 end
 
 local lastInput = 0
 LoopInGameThreadAfterFrames(1, function()
     local t = now()
-    if t - lastTick >= TICK_MS / 1000 then lastTick = t; onTick() end
+    if t - lastTick >= TICK_MS / 1000 then lastTick = t; onTick()
+    elseif introArmed or listOpen or state == "starting" then pcall(pollIntro) end
     if menuOpen and t - lastInput >= INPUT_MS / 1000 then lastInput = t; pcall(pollToggle) end
 end)
 

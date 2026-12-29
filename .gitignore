@@ -12,6 +12,8 @@ tools/snippets/*
 !tools/snippets/count_tl.lua
 !tools/snippets/fn_filter.lua
 !tools/snippets/fn_scan_live.lua
+!tools/snippets/frame_rec.lua
+!tools/snippets/frame_report.lua
 !tools/snippets/gi_props.lua
 !tools/snippets/hdr.lua
 !tools/snippets/list_button_prompts.lua

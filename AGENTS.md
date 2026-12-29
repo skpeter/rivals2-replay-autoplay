@@ -72,6 +72,39 @@ Consequences:
   `ExecuteInGameThreadAfterFrames` and `Register*TickPre/PostCallback` also
   exist in this UE4SS.)
 
+## Performance rules (the mod must never make the game worse to play)
+
+People install this for replays, but it's loaded in every match they play. It
+shipped once with a 65 ms freeze 4 times a second in live matches: all testing
+was done in menus and replays, and nobody measured a match. So:
+
+1. In a live match the mod does next to nothing: a few direct calls per 250 ms
+   tick, nothing on the frames in between, no object searches, no asset loads.
+2. Check the cheap condition first (replay mode? which menu?), then search.
+   Looking something up "just in case" on a timer is how the freeze got in.
+3. Moving code from another thread to the game thread is a performance change:
+   everything it does now counts against the 8 ms (120 fps) frame.
+4. Before calling any change to the tick, a loop or a hook done, run
+   `tools/perf.sh` (dev build) **in a real match**. "On" must match "off": no
+   extra frames over 12.5 ms. If you can't get into a match, say so to the user
+   and ask them to play one; don't report it as fine.
+5. Keep the "live match" and "watching a replay" tests passing, and add a case
+   when you add a timer, loop or hook. They run before every release.
+
+### No object searches in live matches
+
+`FindFirstOf` / `FindAllOf` walk every object in the game (2-8 ms each on the
+menu, more in a match). The tick used to make five of them every 250 ms, also
+outside replays. That froze live matches for about 65 ms, 3.9 times a second.
+Measured in one match by switching the tick on and off: 3.9 freezes/s on, 0 off.
+- `getGI` / `getRS` / `getUI` look the game instance and its subsystems up once
+  and keep them. They live as long as the game, so they are the only exception
+  to "never keep UObjects in Lua across ticks".
+- The replay list is only searched for when `GetCurrentMenuState()` is 1 (main
+  menu). 2 = character select, 4 = VS screen, 5 = match or replay HUD, 6 = results.
+- A test fails if the tick searches in states 2, 4, 5 or 6. To measure in-game,
+  record `os.clock()` deltas from a `LoopInGameThreadAfterFrames(1, ...)` loop.
+
 ## Game API that matters
 
 `RivalsGameInstance`
@@ -281,19 +314,31 @@ run in a replay:
   `RivalsGameBlueprintFunctionLibrary:GetPlayerColor(pc, slot, 1, false)`,
   or grey for CPUs, like the real screen. Rank, streak, title, level and set
   count are collapsed.
-- Timing: `pollIntro` runs on the 250 ms tick, once the replay frame is >= 0
-  (it's negative while the stage loads). Checking every frame didn't help:
-  the first frame Lua sees the new replay is already replay frame 1-6,
-  because the game plays those during the load. Screen recordings showed no
-  match frames before the VS screen from the list, only the timeline bar for
-  a frame. A black cover was considered
+- **The replay is paused under the intro** with `gi:SetPaused(true)`
+  (`holdReplay` / `releaseReplay`). It holds the frame, the sounds and even a
+  `SeekReplay`. (Writing `rs.bReplayPaused` does nothing.) It used to keep
+  running, and its sounds were heard over the VS screen. Pause as soon as
+  `IsLoadingReplay()` is false, while the frame is still negative: the stage
+  keeps loading. The game un-pauses itself once when the match starts, so it's
+  paused again in that same frame. Pausing only at the first frame let its
+  sounds ring on for 1.5 s. Every exit (not 1v1, intro failed, quit, error)
+  must end in `releaseReplay`; there are tests for each.
+- Checking sound without ears: the game's Windows audio session peak meter
+  (`IAudioMeterInformation`). Held replay = 0.000. The short burst when the VS
+  screen appears is that screen's own sound.
+- Timing: `pollIntro` runs on the 250 ms tick, and on every frame while the
+  replay list is open or a replay is starting or loading, because the load can
+  be shorter than a tick. A black cover was considered
   but not built: it would have to go up during the level swap, which removes
   all viewport widgets. While the intro is up it hides the replay timeline
   (it draws above the VS screen) and restores the old visibility afterwards,
   unless autoplay keeps it hidden. A failed widget create is retried on the
-  next poll. The owning controller comes from the viewport's world
-  (`liveController`), not `FindFirstOf`, which can return the old world's.
+  next poll. The owning controller comes from
+  `GetPlayerController(gi, 0)` (`liveController`), not `FindFirstOf`: replays
+  also have a second, hidden world (`UEDPIE_9_<Stage>`) with its own
+  `GameViewportClient`, and picking that one silently skipped the intro.
 - **Never keep UObjects in Lua across ticks** (caches, saved widget lists).
+  (Only exception: the game instance and its subsystems, see Performance.)
   Lua references don't keep them alive. The stage art cache used to hold the
   texture object; once the engine freed it, the next intro on the same stage
   passed a dangling pointer to `SetBrushFromTexture`, and the game crashed in
@@ -309,8 +354,7 @@ run in a replay:
   `LowPolyFireCap` → `FireCapital`).
 - Animations: `Anim_Intro_2p` (0.3 s), hold for `IntroSeconds`, then
   `Anim_Depart_2p` (0.5 s, fades to black). Then remove the widget and
-  `SeekReplay(GetReplayStartTime())`, because the replay kept playing
-  underneath. Only 1v1 replays get an intro.
+  `SeekReplay(GetReplayStartTime())` and un-pause. Only 1v1 replays get an intro.
 - Verified on the local replays (right fighters and stage art, including
   the user's Fleet vs Kragg on Julesvale). Tags and icons were verified with
   the user's La Reina vs CPU Maypul replays (tag "GAME.SUCKS", custom icon),

@@ -33,6 +33,10 @@ local function loadMod()
         inReplay = false, loading = false,
         current = nil,       -- current replay filename, no extension
         frame = 0, startMs = 1000, endMs = 1000 + 133617, -- 8017 frames, like the 12-19 replay
+        menuState = 1,       -- UI manager state: 1 = main menu, 5 = match/replay HUD
+        calls = 0,           -- how often the mod asked the game "is this a replay?" (every tick/poll does)
+        searches = 0,        -- FindFirstOf/FindAllOf calls (each walks every object in the game)
+        paused = false, pauseMenu = false, pauses = 0, seeks = 0,
         launched = {}, quits = 0, logs = {}, hooks = {}, keybinds = {}, loops = {},
     }
 
@@ -45,7 +49,13 @@ local function loadMod()
             for i, n in ipairs(names) do arr[i] = { get = function() return fstr(n) end } end
             return arr
         end,
-        IsReplayMode = function() return W.inReplay end,
+        IsReplayMode = function() W.calls = W.calls + 1; return W.inReplay end,
+        IsPaused = function() return W.paused end,
+        IsPauseMenuVisible = function() return W.pauseMenu end,
+        SetPaused = function(_, on)
+            if on then assert(W.inReplay, "paused the game outside a replay"); W.pauses = W.pauses + 1 end
+            W.paused = on
+        end,
         EndSessionDirect = function(_, level) W.quits = W.quits + 1; W.quitLevel = level end,
     })
     local rs = obj({
@@ -59,7 +69,7 @@ local function loadMod()
         GetReplayEndTime = function() return W.endMs end,
         GetReplayStartTime = function() return W.startMs end,
         GetCurrentReplayFrame = function() return W.frame end,
-        SeekReplay = function() end,
+        SeekReplay = function() W.seeks = W.seeks + 1; W.frame = 0 end,
     })
     local prop = {
         ImportText = function(_, text) W.importedLevel = text end,
@@ -69,17 +79,20 @@ local function loadMod()
         LevelToLoadAfterUnload = "level-ptr",
         GetClass = function() return { Reflection = function() return { GetProperty = function() return prop end } end } end,
     })
+    local ui = obj({ GetCurrentMenuState = function() return W.menuState end })
     local itemClass = obj({})
 
     local env = setmetatable({}, { __index = _G })
     env.os = setmetatable({ clock = function() return W.clock end }, { __index = os })
     env.print = function(s) W.logs[#W.logs + 1] = tostring(s) end
     env.FindFirstOf = function(name)
+        W.searches = W.searches + 1
+        if name == "RivalsUIManagerSubsystem" then return ui end
         if name == "RivalsGameInstance" then return gi end
         if name == "RivalsReplaySubsystem" then return rs end
         if name == "RivalsLoadingSubsystem" then return ls end
     end
-    env.FindAllOf = function() return nil end
+    env.FindAllOf = function() W.searches = W.searches + 1; return nil end
     env.StaticFindObject = function(path) if path == "/Script/Rivals2.ReplayMenuItem" then return itemClass end end
     env.StaticConstructObject = function(cls, outer)
         assert(cls == itemClass and outer == gi, "ReplayMenuItem made with the wrong class/outer")
@@ -118,6 +131,20 @@ local function loadMod()
         return false
     end
     return W
+end
+
+-- Swap a local function/value of the mod for a stand-in (every closure sees it).
+local function setUpvalue(fn, name, value, seen)
+    seen = seen or {}
+    if seen[fn] then return false end
+    seen[fn] = true
+    for i = 1, 255 do
+        local n, v = debug.getupvalue(fn, i)
+        if not n then break end
+        if n == name then debug.setupvalue(fn, i, value); return true end
+        if type(v) == "function" and setUpvalue(v, name, value, seen) then return true end
+    end
+    return false
 end
 
 local function upvalue(fn, name, seen)
@@ -202,6 +229,110 @@ test("findNext: oldest to newest, skips old-version replays", function()
     eq(findNext(gi, rs, "2026-12-03_10-00-00-000"), "2026-12-04_10-00-00-000", "after 12-03")
     eq(findNext(gi, rs, "2026-12-04_10-00-00-000"), nil, "after the newest")
     eq(findNext(gi, rs, "2026-11-30_00-00-00-000"), "2026-12-01_10-00-00-000", "before the oldest")
+end)
+
+-- ------------------------------------------------------------ live matches
+test("live match: never searches the game's objects (froze the game 4x a second)", function()
+    local W = withReplays(loadMod())
+    W.CONFIG.MatchIntro, W.CONFIG.HideReplayControls = true, true -- the shipped defaults
+    W.menuState = 1; W.step(); W.step()
+    for _, st in ipairs({ 2, 4, 5, 6 }) do          -- character select, VS screen, match, results
+        W.menuState = st; W.step(); W.searches = 0
+        for _ = 1, 40 do W.step() end
+        eq(W.searches, 0, "object searches in menu state " .. st)
+    end
+    W.menuState = 5; W.step(); W.calls = 0
+    for _ = 1, 20 do W.step(0.008) end              -- the frames between two ticks
+    eq(W.calls, 0, "game calls on the frames between ticks")
+    W.menuState = 1; W.searches = 0; W.step()
+    assert(W.searches > 0, "the replay list is not looked for on the main menu")
+    assert(not W.logged("tick error"), "tick raised an error")
+end)
+
+test("watching a replay: stops searching once it has settled", function()
+    local W = withReplays(loadMod())
+    W.CONFIG.HideReplayControls = true
+    W.play("2026-12-01_10-00-00-000", 200)
+    for _ = 1, 64 do W.step() end                   -- 16 s: past the "hide controls" window
+    W.searches = 0
+    for _ = 1, 40 do W.step() end
+    eq(W.searches, 0, "object searches mid-replay")
+end)
+
+-- ------------------------------------------------------------ match intro
+-- The VS screen itself needs real widgets, so a stand-in takes its place.
+local function withIntro(W, show)
+    W.CONFIG.MatchIntro = true
+    local loop = W.loops[1].fn
+    W.intro = obj({
+        shown = true,
+        IsInViewport = function(w) return w.shown end,
+        RemoveFromParent = function(w) w.shown = false end,
+        PlayAnimation = function() end,
+    })
+    local pollIntro = upvalue(loop, "pollIntro")
+    assert(setUpvalue(loop, "showIntro", show or function()
+        W.pausedWhenShown = W.paused
+        W.intro.shown = true
+        for i = 1, 255 do
+            local n = debug.getupvalue(pollIntro, i)
+            if n == "intro" then debug.setupvalue(pollIntro, i, { w = W.intro, phase = "in", t = W.clock }) end
+        end
+        return true
+    end), "showIntro not found")
+    return W
+end
+local function loadReplay(W)
+    W.play("2026-12-01_10-00-00-000", -4957); W.loading = true; W.step()
+    eq(W.paused, false, "must not pause while the file loads")
+    W.loading = false; W.step(0.008)                -- one frame later, between two ticks
+    eq(W.paused, true, "paused before the first frame")
+    W.paused, W.frame = false, 0; W.step(0.008)     -- the game un-pauses itself as the match starts
+end
+
+test("intro: the replay is paused from its first frame until the intro ends", function()
+    local W = withIntro(withReplays(loadMod()))
+    loadReplay(W)
+    eq(W.paused, true, "paused on the first playable frame")
+    eq(W.pausedWhenShown, true, "paused before the VS screen is built")
+    for _ = 1, 8 do W.step(); eq(W.paused, true, "still paused under the intro") end
+    for _ = 1, 8 do W.step() end
+    eq(W.intro.shown, false, "intro gone"); eq(W.paused, false, "running again"); eq(W.seeks, 1, "restarted")
+    local n = W.pauses; W.step(2); eq(W.pauses, n, "never paused again")
+end)
+
+test("intro: not a 1v1 (no intro) plays straight away", function()
+    local W = withIntro(withReplays(loadMod()), function() return true end)
+    loadReplay(W); eq(W.paused, false, "paused")
+end)
+
+test("intro: if it can't be shown, the replay isn't left paused", function()
+    local W = withIntro(withReplays(loadMod()), function() error("no widget") end)
+    loadReplay(W); eq(W.paused, true, "held while retrying")
+    for _ = 1, 16 do W.step() end
+    eq(W.paused, false, "released after giving up")
+end)
+
+test("intro: a stage that never starts isn't held forever", function()
+    local W = withIntro(withReplays(loadMod()))
+    W.play("2026-12-01_10-00-00-000", -4957); W.loading = true; W.step(); W.loading = false; W.step()
+    eq(W.paused, true, "held")
+    for _ = 1, 64 do W.step() end
+    eq(W.paused, false, "released"); eq(W.pausedWhenShown, nil, "no intro")
+end)
+
+test("intro: quitting during it doesn't leave the game paused", function()
+    local W = withIntro(withReplays(loadMod()))
+    loadReplay(W); eq(W.paused, true)
+    W.inReplay = false; W.step(); eq(W.paused, false, "back on the menu")
+end)
+
+test("intro: a pause menu opened during it stays open", function()
+    local W = withIntro(withReplays(loadMod()))
+    loadReplay(W); W.pauseMenu = true
+    for _ = 1, 16 do W.step() end
+    eq(W.paused, true, "the user's pause is kept")
+    W.pauseMenu, W.paused = false, false; W.step(); eq(W.paused, false, "user resumed")
 end)
 
 -- ------------------------------------------------------------ end-of-replay trigger
