@@ -381,7 +381,12 @@ end
 -- removed from the screen. Without the HUD there's no pause menu or timeline
 -- either. Re-adding the HUD fixes all three: the HUD opens the timeline itself
 -- (so don't also call OpenReplayTimeline, that makes a second one).
+-- The HUD only fills in names and portraits when it is put on screen. If the next
+-- replay is on the SAME stage nothing gets removed, so the HUD stays up with the
+-- previous players: take it off and put it back once the new match is there.
 local hudRestoreUntil = 0
+local hudRefill = false       -- direct switch: the HUD may still show the previous players
+local MATCH_START_FRAMES = 180 -- below this the new match is running, not the old replay's last frames
 local hideTimelineUntil = 0   -- watch for the replay controls until this time
 local hideFound = false       -- controls were found (and hidden) for this replay
 
@@ -403,16 +408,34 @@ local function wantHiddenControls()
     return CONFIG.AutoPlayNext and CONFIG.HideReplayControls
 end
 
-local function replayUiFixes()
+-- Take the HUD and its timeline off screen, like a stage change does. The timeline
+-- has to go too: the HUD opens a new one, and the old one would stay as a duplicate.
+local function removeHud(hud)
+    for _, tl in ipairs(FindAllOf("ReplayTimelineBase") or {}) do
+        if valid(tl) and tl:IsInViewport() then tl:RemoveFromParent() end
+    end
+    hud:RemoveFromParent()
+end
+
+local function replayUiFixes(rs)
     local u = getUI()
     if not u then return end
     if now() < hudRestoreUntil then
         local hud = u.CurrentScreen
-        if valid(hud) and hud:GetClass():GetFName():ToString():find("HUD", 1, true) and not hud:IsInViewport() then
-            hud:AddToViewport(0)  -- the HUD opens the replay timeline right away
-            log("put the match HUD back on screen")
-            hudRestoreUntil = 0
-            if wantHiddenControls() then hideReplayControls() end -- same frame: no flash
+        if valid(hud) and hud:GetClass():GetFName():ToString():find("HUD", 1, true) then
+            local onScreen = hud:IsInViewport()
+            local refill = false
+            if onScreen and hudRefill then
+                local frame = rs:GetCurrentReplayFrame() -- negative while the stage is still loading
+                refill = frame >= 0 and frame < MATCH_START_FRAMES and not getGI():IsPauseMenuVisible()
+            end
+            if refill then removeHud(hud) end
+            if refill or not onScreen then
+                hud:AddToViewport(0)  -- fills in the players and opens the replay timeline right away
+                log(refill and "refilled the match HUD (same stage)" or "put the match HUD back on screen")
+                hudRestoreUntil, hudRefill = 0, false
+                if wantHiddenControls() then hideReplayControls() end -- same frame: no flash
+            end
         end
     end
     -- Once per replay while autoplay is on: hide the controls as soon as they
@@ -462,6 +485,7 @@ end
 local function goViaMenu(gi, nxt)
     if quitToReplayMenu(gi) then
         state, nextName, seenAt, deadline = "returning", nxt, nil, now() + 60
+        hudRefill = false -- the menu route gets a new HUD
         return true
     end
 end
@@ -471,6 +495,7 @@ local function startNext(gi, rs, cur, nxt)
     local ok, launched = pcall(launchReplay, gi, rs, nxt)
     if ok and launched then
         state, nextName, deadline = "starting", nxt, now() + 20
+        hudRefill = true
     else
         log("direct start failed (" .. tostring(launched) .. "); going back to the list instead")
         goViaMenu(gi, nxt)
@@ -761,7 +786,9 @@ local function tick()
         if menuOpen then controllers = FindAllOf("RivalsPlayerController") or {} end
     end
 
-    if inReplay then pcall(replayUiFixes)
+    if inReplay then
+        local okU, eU = pcall(replayUiFixes, rs)
+        if not okU then hudRestoreUntil = 0; log("HUD fix error: " .. tostring(eU)) end
     else intro = nil; releaseReplay(gi) end
 
     if state == "starting" then

@@ -217,6 +217,19 @@ then opens the replay timeline itself, and `GetCurrentPopup()` becomes the
 timeline that the manager doesn't track. Verified: pause menu, timeline, V
 hide/show and Quit all work after the restore.
 
+**Same stage (`hudRefill`).** If the next replay is on the stage that is
+already loaded, nothing is removed from the viewport, so `IsInViewport()` stays
+true. The HUD draws names, portraits and the top bar only when it is put on
+screen (its slots' data, e.g. `CharacterName`, does update), so it kept showing
+the previous players until the next stage change. The game never does this by
+itself: from the replay list, every replay gets a new `WBP_HUD_Base_C`. Fix:
+after a direct switch, once the frame is 0..179 (negative = stage still
+loading, higher = the old replay's counter) and no pause menu is open, remove
+the HUD **and its timeline**, then `AddToViewport(0)`. Without removing the
+timeline, a second one stays behind. It takes about 100 ms once per switch,
+under the VS screen. Logged as "refilled the match HUD (same stage)".
+Verified on 1.8.2: Godai Delta and Julesvale pairs, V, pause and Quit.
+
 **Hiding the replay controls.** The timeline's own "Hide Timeline" (Action4 /
 V) just sets the timeline widget's visibility to Hidden (2). While autoplay
 and `HideReplayControls` are on, `hideReplayControls()` hides **every**

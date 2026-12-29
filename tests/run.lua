@@ -37,6 +37,7 @@ local function loadMod()
         calls = 0,           -- how often the mod asked the game "is this a replay?" (every tick/poll does)
         searches = 0,        -- FindFirstOf/FindAllOf calls (each walks every object in the game)
         paused = false, pauseMenu = false, pauses = 0, seeks = 0,
+        timelines = {},      -- replay timelines, on screen or not
         launched = {}, quits = 0, logs = {}, hooks = {}, keybinds = {}, loops = {},
     }
 
@@ -92,7 +93,10 @@ local function loadMod()
         if name == "RivalsReplaySubsystem" then return rs end
         if name == "RivalsLoadingSubsystem" then return ls end
     end
-    env.FindAllOf = function() W.searches = W.searches + 1; return nil end
+    env.FindAllOf = function(name)
+        W.searches = W.searches + 1
+        if name == "ReplayTimelineBase" then return W.timelines end
+    end
     env.StaticFindObject = function(path) if path == "/Script/Rivals2.ReplayMenuItem" then return itemClass end end
     env.StaticConstructObject = function(cls, outer)
         assert(cls == itemClass and outer == gi, "ReplayMenuItem made with the wrong class/outer")
@@ -114,6 +118,7 @@ local function loadMod()
     chunk()
     W.api = env.ReplayAutoPlay
     W.CONFIG = W.api.CONFIG
+    W.ui = ui
     -- tests drive the trigger logic; the intro/HUD code needs real widgets
     W.CONFIG.MatchIntro, W.CONFIG.HideReplayControls = false, false
 
@@ -257,6 +262,89 @@ test("watching a replay: stops searching once it has settled", function()
     W.searches = 0
     for _ = 1, 40 do W.step() end
     eq(W.searches, 0, "object searches mid-replay")
+end)
+
+-- ------------------------------------------------------------ HUD after a direct switch
+-- Like the game's HUD: it only reads the players when it is put on screen, and
+-- then opens a new timeline. A stage change takes everything off screen.
+local function withHud(W)
+    W.CONFIG.HideReplayControls = true
+    local function widget(t)
+        t.shown, t.vis = false, 0
+        t.IsInViewport = function(w) return w.shown end
+        t.RemoveFromParent = function(w) w.shown = false end
+        t.GetVisibility = function(w) return w.vis end
+        t.SetVisibility = function(w, v) w.vis = v end
+        return obj(t)
+    end
+    W.hud = widget({
+        adds = 0,
+        GetClass = function() return { GetFName = function() return fstr("WBP_HUD_Base_C") end } end,
+        AddToViewport = function(h)
+            assert(not h.shown, "HUD added twice")
+            h.shown, h.adds, h.players = true, h.adds + 1, W.current
+            local tl = widget({}); tl.shown = true
+            W.timelines[#W.timelines + 1] = tl
+        end,
+    })
+    W.ui.CurrentScreen = W.hud
+    function W.onScreen()
+        local n, visible = 0, 0
+        for _, t in ipairs(W.timelines) do
+            if t.shown then n = n + 1; if t.vis ~= 2 then visible = visible + 1 end end
+        end
+        return n, visible
+    end
+    -- play the first replay to its end, so the mod starts the next one
+    W.menuState = 5
+    W.play("2026-12-01_10-00-00-000", 100); W.hud:AddToViewport()
+    W.step(); W.step(2)
+    W.frame = W.lastFrame() - 10; W.step()
+    eq(#W.launched, 1, "switched")
+    return W
+end
+local function arrive(W, frame)
+    W.current, W.loading, W.frame = "2026-12-03_10-00-00-000", false, frame
+end
+
+test("HUD: a switch on the same stage refills it for the new players", function()
+    local W = withHud(withReplays(loadMod()))
+    arrive(W, W.lastFrame() - 10); W.step(); W.step()   -- file loaded, frame counter still the old replay's
+    eq(W.hud.adds, 1, "too early: old replay's frame")
+    W.frame = -300; W.step(); eq(W.hud.adds, 1, "too early: stage still loading")
+    W.frame = 0; W.step()
+    eq(W.hud.adds, 2, "put back once"); eq(W.hud.shown, true, "on screen")
+    eq(W.hud.players, "2026-12-03_10-00-00-000", "players on the HUD")
+    local n, visible = W.onScreen()
+    eq(n, 1, "timelines on screen"); eq(visible, 0, "visible timelines")
+    for i = 1, 80 do W.frame = i; W.step() end
+    eq(W.hud.adds, 2, "touched again later")
+    assert(not W.logged("HUD fix error"), "HUD fix raised an error")
+end)
+
+test("HUD: a switch to another stage puts it back once", function()
+    local W = withHud(withReplays(loadMod()))
+    W.hud.shown = false; for _, t in ipairs(W.timelines) do t.shown = false end
+    arrive(W, 0); W.step(); W.step()
+    eq(W.hud.adds, 2, "put back once"); eq(W.hud.players, "2026-12-03_10-00-00-000", "players on the HUD")
+    for i = 1, 80 do W.frame = i; W.step() end
+    eq(W.hud.adds, 2, "touched again later"); eq((W.onScreen()), 1, "timelines on screen")
+end)
+
+test("HUD: not refilled under an open pause menu, only after it closes", function()
+    local W = withHud(withReplays(loadMod()))
+    W.pauseMenu = true; arrive(W, 5); W.step(); W.step(); W.step()
+    eq(W.hud.adds, 1, "while the pause menu is open")
+    W.pauseMenu = false; W.step(); eq(W.hud.adds, 2, "after it closes")
+end)
+
+test("HUD: a replay started by hand is left alone", function()
+    local W = withHud(withReplays(loadMod()))
+    arrive(W, 0); W.step(); W.step(); eq(W.hud.adds, 2)
+    W.inReplay = false; W.menuState = 1; W.step()
+    W.menuState = 5; W.play("2026-12-04_10-00-00-000", 0)
+    for i = 1, 80 do W.frame = i; W.step() end
+    eq(W.hud.adds, 2, "touched")
 end)
 
 -- ------------------------------------------------------------ match intro
